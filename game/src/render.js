@@ -1,322 +1,236 @@
-// TUMBLEWORKS renderer: sky, hills and ground, then every body with a
-// material look, rope, particles, goal zone and floating score text.
+// render.js — draws the yard: dusk sky, crane skyline, textured materials,
+// ropes, the glowing goal zone and every body with weight and shine.
+export function createRenderer(canvas) {
+  const ctx = canvas.getContext('2d');
 
-export function drawScene(ctx, world, fx, view, time) {
-  const W = world.width;
-  const H = world.height;
-  const shake = fx.shakeOffset();
-  ctx.save();
-  ctx.translate(shake.x, shake.y);
-
-  // Sky.
-  const sky = ctx.createLinearGradient(0, 0, 0, H);
-  sky.addColorStop(0, '#7ec8e3');
-  sky.addColorStop(0.55, '#a8d8ea');
-  sky.addColorStop(1, '#fdeec9');
-  ctx.fillStyle = sky;
-  ctx.fillRect(-20, -20, W + 40, H + 40);
-
-  // Sun with a soft glow.
-  ctx.save();
-  ctx.globalAlpha = 0.9;
-  const glow = ctx.createRadialGradient(1120, 92, 8, 1120, 92, 90);
-  glow.addColorStop(0, 'rgba(255, 236, 160, 0.95)');
-  glow.addColorStop(1, 'rgba(255, 236, 160, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(1000, -20, 240, 220);
-  ctx.fillStyle = '#ffdf6b';
-  ctx.beginPath();
-  ctx.arc(1120, 92, 34, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  // Drifting clouds.
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  for (let i = 0; i < 4; i++) {
-    const cx = ((i * 340 + time * 12) % (W + 260)) - 130;
-    const cy = 56 + i * 34;
-    cloud(ctx, cx, cy, 1 - (i % 2) * 0.25);
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, 720);
+    g.addColorStop(0, '#171c2b');
+    g.addColorStop(0.55, '#2a2a3a');
+    g.addColorStop(0.78, '#57402e');
+    g.addColorStop(1, '#1d1f26');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 1280, 720);
+    // stars
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    for (let i = 0; i < 40; i++) {
+      const x = (i * 373) % 1280, y = (i * 197) % 220;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    // distant skyline + cranes
+    ctx.fillStyle = '#20242f';
+    const skyline = [[0, 420, 90, 260], [100, 470, 70, 210], [190, 440, 110, 240], [980, 450, 120, 230], [1120, 480, 80, 200], [1210, 430, 70, 250]];
+    for (const [x, y, w, h] of skyline) ctx.fillRect(x, y, w, 720 - y);
+    ctx.strokeStyle = '#20242f';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(330, 680); ctx.lineTo(330, 300); ctx.lineTo(560, 300);
+    ctx.moveTo(330, 300); ctx.lineTo(330, 360); ctx.lineTo(420, 300);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(700, 680); ctx.lineTo(700, 380); ctx.lineTo(900, 380);
+    ctx.stroke();
+    // moon
+    ctx.fillStyle = '#f5e9c8';
+    ctx.beginPath(); ctx.arc(1080, 110, 34, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e2d3a4';
+    ctx.beginPath(); ctx.arc(1068, 102, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(1092, 122, 6, 0, Math.PI * 2); ctx.fill();
+    // floor grid + hazard edge
+    ctx.fillStyle = '#23272e';
+    ctx.fillRect(0, 680, 1280, 40);
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= 1280; x += 64) {
+      ctx.beginPath(); ctx.moveTo(x, 680); ctx.lineTo(x, 720); ctx.stroke();
+    }
+    ctx.fillStyle = '#f5b301';
+    for (let x = 0; x < 1280; x += 48) {
+      ctx.save();
+      ctx.translate(x + 24, 682);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillRect(-14, -4, 28, 8);
+      ctx.restore();
+    }
+    ctx.fillStyle = '#23272e';
+    for (let x = 24; x < 1280; x += 48) {
+      ctx.save();
+      ctx.translate(x + 24, 682);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillRect(-14, -4, 28, 8);
+      ctx.restore();
+    }
   }
 
-  // Distant hills.
-  ctx.fillStyle = '#8fbf7f';
-  hill(ctx, W, H, 0, 430, 150, '#9ccb8d');
-  hill(ctx, W, H, 320, 470, 190, '#86b874');
-
-  // Goal zone, when a target challenge is running.
-  if (view.goalZone) {
-    const z = view.goalZone;
+  function drawGoalZone(zone, now) {
+    if (!zone) return;
+    const pulse = 0.55 + 0.25 * Math.sin(now / 280);
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 214, 160, 0.16)';
-    ctx.strokeStyle = '#06d6a0';
+    ctx.strokeStyle = `rgba(245,179,1,${pulse})`;
     ctx.lineWidth = 3;
-    ctx.setLineDash([10, 8]);
-    ctx.fillRect(z.x, z.y, z.w, z.h);
-    ctx.strokeRect(z.x, z.y, z.w, z.h);
+    ctx.setLineDash([12, 8]);
+    ctx.strokeRect(zone.x, zone.y, zone.w, zone.h);
     ctx.setLineDash([]);
-    ctx.fillStyle = '#059669';
+    ctx.fillStyle = `rgba(245,179,1,${pulse * 0.14})`;
+    ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
+    ctx.fillStyle = '#f5b301';
     ctx.font = 'bold 20px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('TARGET ZONE', z.x + z.w / 2, z.y - 10);
+    ctx.fillText('★ GOAL ★', zone.x + zone.w / 2, zone.y + 30);
     ctx.restore();
   }
 
-  // Ground: dirt with a grass cap.
-  ctx.fillStyle = '#7a5230';
-  ctx.fillRect(0, world.groundY + 22, W, H - world.groundY - 22);
-  ctx.fillStyle = '#5d9b4a';
-  ctx.fillRect(0, world.groundY, W, 24);
-  ctx.fillStyle = '#6faf57';
-  for (let x = 0; x < W; x += 46) {
-    ctx.beginPath();
-    ctx.moveTo(x, world.groundY);
-    ctx.lineTo(x + 8, world.groundY - 9);
-    ctx.lineTo(x + 16, world.groundY);
-    ctx.fill();
-  }
-  ctx.fillStyle = 'rgba(0,0,0,0.12)';
-  ctx.fillRect(0, world.groundY + 22, W, 4);
-
-  // Challenge platform.
-  if (view.platform) {
-    const p = view.platform;
-    ctx.fillStyle = '#8a5a24';
-    ctx.fillRect(p.x, p.y, p.w, p.h);
-    ctx.fillStyle = '#a06a2e';
-    ctx.fillRect(p.x, p.y, p.w, 6);
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
-    for (let x = p.x + 14; x < p.x + p.w; x += 34) {
-      ctx.fillRect(x, p.y + 8, 3, p.h - 10);
-    }
-  }
-
-  // Wrecking-ball crane and rope.
-  for (const rope of world.constraints) {
-    const b = rope.body;
-    if (!b || b.dead) continue;
+  function drawRopes(world) {
     ctx.save();
-    ctx.strokeStyle = '#3a3f4a';
+    ctx.strokeStyle = '#d8c9a3';
     ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(rope.ax, rope.ay);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-    ctx.fillStyle = '#f5c542';
-    ctx.beginPath();
-    ctx.arc(rope.ax, rope.ay, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#3a3f4a';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.restore();
-    // Crane arm.
-    ctx.save();
-    ctx.strokeStyle = '#e8a13c';
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.moveTo(rope.ax - 150, 0);
-    ctx.lineTo(rope.ax, rope.ay);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Bodies.
-  for (const b of world.bodies) {
-    if (b.dead) continue;
-    drawBody(ctx, b, time);
-  }
-
-  // Particles.
-  for (const p of fx.particles) {
-    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-
-  // Floating score text.
-  ctx.textAlign = 'center';
-  for (const f of fx.floaters) {
-    ctx.globalAlpha = Math.max(0, f.life / f.maxLife);
-    ctx.font = 'bold 24px system-ui, sans-serif';
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.strokeText(f.text, f.x, f.y);
-    ctx.fillStyle = f.color;
-    ctx.fillText(f.text, f.x, f.y);
-  }
-  ctx.globalAlpha = 1;
-  ctx.restore();
-}
-
-function cloud(ctx, x, y, scale) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(scale, scale);
-  ctx.beginPath();
-  ctx.arc(0, 0, 22, 0, Math.PI * 2);
-  ctx.arc(24, -8, 26, 0, Math.PI * 2);
-  ctx.arc(52, 0, 20, 0, Math.PI * 2);
-  ctx.arc(26, 8, 24, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function hill(ctx, W, H, off, base, amp, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(0, H);
-  for (let x = 0; x <= W; x += 40) {
-    const y = base - Math.sin((x + off) / 260) * amp * 0.4 - Math.sin((x + off) / 90) * 12;
-    ctx.lineTo(x, y);
-  }
-  ctx.lineTo(W, H);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawBody(ctx, b, time) {
-  ctx.save();
-  ctx.translate(b.x, b.y);
-  ctx.rotate(b.angle);
-  if (b.shape === 'circle') {
-    drawCircleBody(ctx, b, time);
-  } else {
-    drawRectBody(ctx, b, time);
-  }
-  ctx.restore();
-  // Motion trail for fast balls.
-  if (b.kind === 'ball' && b.trail.length > 1) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(226,114,91,0.4)';
-    ctx.lineWidth = 5;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(b.trail[0][0], b.trail[0][1]);
-    for (const [tx, ty] of b.trail) ctx.lineTo(tx, ty);
-    ctx.stroke();
-    ctx.restore();
-  }
-}
-
-function drawCircleBody(ctx, b, time) {
-  const r = b.r;
-  const grad = ctx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, 0, 0, r);
-  grad.addColorStop(0, b.accent || '#ffffff');
-  grad.addColorStop(0.55, b.color);
-  grad.addColorStop(1, shade(b.color, -28));
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
-  ctx.stroke();
-  if (b.kind === 'wheel') {
-    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
+    for (const r of world.ropes) {
+      const ax = r.a ? r.a.x : r.ax, ay = r.a ? r.a.y : r.ay;
+      const bx = r.b ? r.b.x : r.bx, by = r.b ? r.b.y : r.by;
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(Math.cos(a) * (r - 4), Math.sin(a) * (r - 4));
+      ctx.moveTo(ax, ay);
+      // a little sag in the middle
+      const mx = (ax + bx) / 2, my = (ay + by) / 2 + 6;
+      ctx.quadraticCurveTo(mx, my, bx, by);
       ctx.stroke();
     }
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.28, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.restore();
   }
-  if (b.kind === 'bomb') {
-    ctx.strokeStyle = '#f5c542';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(0, -r);
-    ctx.quadraticCurveTo(r * 0.5, -r * 1.5, r * 0.7, -r * 1.1);
-    ctx.stroke();
-    const flick = 3 + Math.sin(time * 18) * 2;
-    ctx.fillStyle = '#ffd166';
-    ctx.beginPath();
-    ctx.arc(r * 0.7, -r * 1.1, flick, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.beginPath();
-    ctx.arc(-r * 0.35, -r * 0.4, r * 0.18, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  if (b.kind === 'heavy') {
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.font = `bold ${Math.round(r * 0.7)}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('2t', 0, 1);
-  }
-}
 
-function drawRectBody(ctx, b) {
-  const w = b.w;
-  const h = b.h;
-  ctx.fillStyle = b.color;
-  ctx.fillRect(-w / 2, -h / 2, w, h);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
-  ctx.strokeRect(-w / 2, -h / 2, w, h);
-  if (b.kind === 'crate') {
-    ctx.strokeStyle = b.accent;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(-w / 2 + 4, -h / 2 + 4);
-    ctx.lineTo(w / 2 - 4, h / 2 - 4);
-    ctx.moveTo(w / 2 - 4, -h / 2 + 4);
-    ctx.lineTo(-w / 2 + 4, h / 2 - 4);
-    ctx.stroke();
-    ctx.fillStyle = b.accent;
-    for (const [cx, cy] of [[-w / 2 + 7, -h / 2 + 7], [w / 2 - 7, -h / 2 + 7], [-w / 2 + 7, h / 2 - 7], [w / 2 - 7, h / 2 - 7]]) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  if (b.kind === 'plank') {
-    ctx.strokeStyle = 'rgba(138,90,36,0.7)';
+  function woodGrain(b) {
+    ctx.strokeStyle = 'rgba(90,55,15,0.55)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(-w / 2 + 8, -2);
-    ctx.lineTo(w / 2 - 8, -2);
-    ctx.moveTo(-w / 2 + 8, 3);
-    ctx.lineTo(w / 2 - 8, 3);
+    ctx.moveTo(-b.w / 2 + 8, -3);
+    ctx.lineTo(b.w / 2 - 8, -3);
+    ctx.moveTo(-b.w / 2 + 8, 3);
+    ctx.lineTo(b.w / 2 - 8, 3);
     ctx.stroke();
   }
-  if (b.kind === 'anchor') {
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.fillRect(-w / 2 + 6, -h / 2 + 5, w - 12, 5);
-    ctx.fillStyle = '#374151';
-    for (const cx of [-w / 2 + 12, w / 2 - 12]) {
-      ctx.beginPath();
-      ctx.arc(cx, 0, 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  if (b.kind === 'gold') {
-    ctx.fillStyle = '#fff3b0';
-    ctx.font = `bold ${Math.round(h * 0.62)}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('★', 0, 1);
-  }
-}
 
-function shade(hex, amount) {
-  const n = parseInt(hex.slice(1), 16);
-  const r = Math.max(0, Math.min(255, (n >> 16) + amount));
-  const g = Math.max(0, Math.min(255, ((n >> 8) & 255) + amount));
-  const bl = Math.max(0, Math.min(255, (n & 255) + amount));
-  return `rgb(${r},${g},${bl})`;
+  function metalRivets(b) {
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    const hw = b.w / 2 - 7, hh = b.h / 2 - 7;
+    for (const [x, y] of [[-hw, -hh], [hw, -hh], [-hw, hh], [hw, hh]]) {
+      ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-b.w / 2 + 4, -b.h / 2 + 4, b.w - 8, b.h - 8);
+  }
+
+  function drawBody(b) {
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.angle);
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 4;
+    if (b.shape === 'circle') {
+      const grad = ctx.createRadialGradient(-b.r * 0.35, -b.r * 0.4, b.r * 0.1, 0, 0, b.r);
+      grad.addColorStop(0, lighten(b.color, 0.45));
+      grad.addColorStop(1, b.color);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      if (b.kind === 'wheel') {
+        ctx.fillStyle = '#4a4f58';
+        ctx.beginPath(); ctx.arc(0, 0, b.r * 0.45, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#c8ccd2';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-b.r * 0.45, 0); ctx.lineTo(b.r * 0.45, 0);
+        ctx.moveTo(0, -b.r * 0.45); ctx.lineTo(0, b.r * 0.45);
+        ctx.stroke();
+      } else if (b.kind === 'bomb') {
+        ctx.fillStyle = '#3a3f47';
+        ctx.beginPath(); ctx.arc(0, -b.r * 0.8, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(0, -b.r * 0.9); ctx.quadraticCurveTo(8, -b.r * 1.4, 14, -b.r * 1.2); ctx.stroke();
+        ctx.fillStyle = Math.floor(performance.now() / 120) % 2 ? '#ff9f1c' : '#ffe066';
+        ctx.beginPath(); ctx.arc(14, -b.r * 1.2, 3.5, 0, Math.PI * 2); ctx.fill();
+      } else if (b.kind === 'balloon') {
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.beginPath(); ctx.ellipse(-b.r * 0.3, -b.r * 0.35, b.r * 0.28, b.r * 0.18, -0.5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#8a6d2f';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(0, b.r * 0.9); ctx.lineTo(0, b.r * 1.5); ctx.stroke();
+      } else if (b.kind === 'wreckball') {
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, b.r * 0.7, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(0, 0, b.r * 0.4, 0, Math.PI * 2); ctx.stroke();
+      } else {
+        // rubber ball seam
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, b.r * 0.62, 0.4, 2.2); ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = b.color;
+      roundRect(-b.w / 2, -b.h / 2, b.w, b.h, 4);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      if (b.material === 'wood') woodGrain(b);
+      if (b.material === 'metal' || b.material === 'steel') metalRivets(b);
+      if (b.kind === 'gold') {
+        ctx.fillStyle = '#fff3c4';
+        ctx.font = `bold ${Math.min(30, b.w * 0.5)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('★', 0, 1);
+        ctx.textBaseline = 'alphabetic';
+      }
+      if (b.kind === 'anchor') {
+        ctx.fillStyle = '#c8ccd2';
+        ctx.font = 'bold 15px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('⚓', 0, 1);
+        ctx.textBaseline = 'alphabetic';
+      }
+    }
+    ctx.restore();
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function lighten(hex, amt) {
+    const n = parseInt(hex.slice(1), 16);
+    const r = Math.min(255, ((n >> 16) & 255) + 255 * amt);
+    const g = Math.min(255, ((n >> 8) & 255) + 255 * amt);
+    const b = Math.min(255, (n & 255) + 255 * amt);
+    return `rgb(${r | 0},${g | 0},${b | 0})`;
+  }
+
+  function draw(world, view, fx, now) {
+    ctx.clearRect(0, 0, 1280, 720);
+    const s = fx.shake;
+    ctx.save();
+    if (s > 0.3) ctx.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+    drawBackground();
+    drawGoalZone(view.goalZone, now);
+    drawRopes(world);
+    // ground bodies draw first, then the rest by id (stable order)
+    const bodies = [...world.bodies].sort((a, b) => (a.kind === 'ground' ? -1 : 1) - (b.kind === 'ground' ? -1 : 1));
+    for (const b of bodies) {
+      if (b.kind === 'ground') continue; // floor is painted in the background
+      drawBody(b);
+    }
+    fx.draw(ctx);
+    ctx.restore();
+  }
+
+  return { draw };
 }

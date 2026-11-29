@@ -1,283 +1,258 @@
-// TUMBLEWORKS tools: the spawn toolbar, the grab-and-fling pointer, the
-// wrecking-ball crane, and the two challenges (tower demolition, target)
-// with their scoring.
-
-import { mulberry32 } from './physics.js';
+// tools.js — the build toolbar, the three scored challenges and the score.
+// Tower Demolition, Bullseye and Bridge Gap: each is a scene the player
+// builds against, with points for the result of their construction.
+import { removeBody, applyExplosion, wakeNear } from './engine.js';
 import {
   spawnBall, spawnCrate, spawnPlank, spawnWheel, spawnAnchor,
-  spawnBomb, spawnGoldCrate, spawnWreckingBall, explode,
-} from './shapes.js';
+  spawnBomb, spawnBalloon, spawnGoldCrate, spawnCrane, spawnPlatform,
+  spawnTower,
+} from './spawn.js';
 
 export const TOOLS = [
-  { id: 'grab', key: '1', icon: '✋', name: 'Grab' },
-  { id: 'ball', key: '2', icon: '⚽', name: 'Ball' },
-  { id: 'crate', key: '3', icon: '📦', name: 'Crate' },
-  { id: 'plank', key: '4', icon: '🪵', name: 'Plank' },
-  { id: 'wheel', key: '5', icon: '🛞', name: 'Wheel' },
-  { id: 'anchor', key: '6', icon: '⚓', name: 'Anchor' },
-  { id: 'bomb', key: '7', icon: '💣', name: 'Bomb' },
-  { id: 'wreck', key: '8', icon: '🏗️', name: 'Wrecker' },
-  { id: 'erase', key: '9', icon: '🧽', name: 'Erase' },
+  { id: 'grab', key: '1', icon: '✋', name: 'Grab', tip: 'Drag parts — fling to throw' },
+  { id: 'ball', key: '2', icon: '🔴', name: 'Ball', tip: 'Bouncy rubber ball' },
+  { id: 'crate', key: '3', icon: '📦', name: 'Crate', tip: 'Steel crate, good for stacking' },
+  { id: 'plank', key: '4', icon: '🪵', name: 'Plank', tip: 'Wood plank — bridge material' },
+  { id: 'wheel', key: '5', icon: '🛞', name: 'Wheel', tip: 'Rolls away downhill' },
+  { id: 'balloon', key: '6', icon: '🎈', name: 'Balloon', tip: 'Floats up — lift things with it' },
+  { id: 'anchor', key: '7', icon: '⚓', name: 'Anchor', tip: 'A bolted block to build on' },
+  { id: 'bomb', key: '8', icon: '💣', name: 'Bomb', tip: '3-second fuse, then boom' },
+  { id: 'crane', key: '9', icon: '🏗️', name: 'Crane', tip: 'Wrecking-ball crane' },
+  { id: 'erase', key: '0', icon: '🧽', name: 'Erase', tip: 'Click a part to remove it' },
 ];
 
-export function pointInBody(b, x, y) {
-  if (b.shape === 'circle') {
-    const dx = x - b.x;
-    const dy = y - b.y;
-    return dx * dx + dy * dy <= b.r * b.r;
-  }
-  const c = Math.cos(-b.angle);
-  const s = Math.sin(-b.angle);
-  const dx = x - b.x;
-  const dy = y - b.y;
-  const lx = dx * c - dy * s;
-  const ly = dx * s + dy * c;
-  return Math.abs(lx) <= b.w / 2 && Math.abs(ly) <= b.h / 2;
-}
-
-export function pickBodyAt(world, x, y) {
-  for (let i = world.bodies.length - 1; i >= 0; i--) {
-    const b = world.bodies[i];
-    if (!b.dead && pointInBody(b, x, y)) return b;
-  }
-  return null;
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 export function createTools(world, fx, audio, view, onScore) {
   const state = {
-    tool: 'grab',
-    size: 1,
-    score: 0,
-    best: 0,
-    challenge: null, // 'tower' | 'target' | null
+    challenge: null, // 'tower' | 'target' | 'bridge' | null
     towerBlocks: [],
-    towerTotal: 0,
-    towerDown: 0,
+    towerScored: new Set(),
+    targetCrate: null,
     targetWon: false,
     banner: '',
     bannerUntil: 0,
+    score: 0,
+    best: Number(localStorage.getItem('wreckyard-best') || 0),
   };
 
-  function showBanner(text, seconds = 2.2) {
+  function say(text, ms = 2600) {
     state.banner = text;
-    state.bannerUntil = performance.now() + seconds * 1000;
+    state.bannerUntil = performance.now() + ms;
   }
 
   function addScore(n, x, y, label) {
     state.score += n;
-    if (state.score > state.best) state.best = state.score;
-    if (x !== undefined) fx.floater(x, y, label || `+${n}`, '#ffd166');
-    if (onScore) onScore(state.score, state.best);
+    if (state.score > state.best) {
+      state.best = state.score;
+      localStorage.setItem('wreckyard-best', String(state.best));
+    }
+    if (x !== undefined) fx.floatText(x, y, `+${n}${label ? ' ' + label : ''}`);
+    onScore(state.score, state.best);
+  }
+
+  function clearField() {
+    for (const b of [...world.bodies]) {
+      if (b.kind !== 'ground') removeBody(world, b);
+    }
+    world.ropes.length = 0;
+    view.platform = null;
+    view.goalZone = null;
+    view.ledges = null;
+    state.challenge = null;
+    state.towerBlocks = [];
+    state.towerScored.clear();
+    state.targetCrate = null;
+    state.targetWon = false;
   }
 
   function clearChallenge() {
-    for (const b of world.bodies) if (b.kind === 'platform') b.dead = true;
     state.challenge = null;
     state.towerBlocks = [];
-    state.towerTotal = 0;
-    state.towerDown = 0;
+    state.towerScored.clear();
+    state.targetCrate = null;
     state.targetWon = false;
     view.platform = null;
     view.goalZone = null;
+    view.ledges = null;
   }
 
+  // --- Challenge 1: Tower Demolition -------------------------------------
   function buildTowerChallenge(seed = 20261129) {
-    world.clearDynamic();
-    clearChallenge();
+    clearField();
     state.challenge = 'tower';
     const rnd = mulberry32(seed);
-    const px = world.width / 2 - 130;
-    const py = world.groundY - 14;
-    view.platform = { x: px, y: py, w: 260, h: 14 };
-    world.add({ ...platformBody(px, py, 260, 14), kind: 'platform' });
-    const blocks = [];
-    const baseY = py;
-    // Four layers: crates with planks between them.
-    for (let layer = 0; layer < 4; layer++) {
-      const y = baseY - 23 - layer * 62;
-      const n = 3 - Math.min(layer, 2);
-      for (let i = 0; i < n; i++) {
-        const x = world.width / 2 + (i - (n - 1) / 2) * 52 + (rnd() - 0.5) * 4;
-        blocks.push(spawnCrate(world, x, y, 46));
-      }
-      if (layer < 3) {
-        const plank = spawnPlank(world, world.width / 2, baseY - 46 - layer * 62, (rnd() - 0.5) * 0.06);
-        plank.w = 200;
-        plank.mass = plank.w * plank.h * 0.7;
-        plank.invMass = 1 / plank.mass;
-        plank.inertia = (plank.mass * (plank.w * plank.w + plank.h * plank.h)) / 12;
-        plank.invInertia = 1 / plank.inertia;
-        blocks.push(plank);
-      }
-    }
-    state.towerBlocks = blocks;
-    state.towerTotal = blocks.length;
-    spawnWreckingBall(world, 300, 60, 300);
-    showBanner('TOWER CHALLENGE — knock every block off the platform!');
+    const platform = spawnPlatform(world, 640, 560, 420);
+    view.platform = platform;
+    // platform top is 551 (centre 560, 18 thick): the tower stands on it
+    state.towerBlocks = spawnTower(world, 640, 551, rnd);
+    spawnCrane(world, 180, 680);
+    say('🏰 TOWER DEMOLITION — knock every block off the platform!');
   }
 
-  function platformBody(x, y, w, h) {
-    return {
-      id: -1, kind: 'platform', shape: 'rect', x: x + w / 2, y: y + h / 2,
-      vx: 0, vy: 0, angle: 0, av: 0, w, h, r: 0, mass: 0, invMass: 0,
-      inertia: 0, invInertia: 0, rest: 0.1, fric: 0.7, isStatic: true,
-      color: '#8a5a24', accent: '#a06a2e', dead: false, trail: [],
-    };
-  }
-
+  // --- Challenge 2: Bullseye ---------------------------------------------
   function buildTargetChallenge(seed = 77) {
-    world.clearDynamic();
-    clearChallenge();
+    clearField();
     state.challenge = 'target';
     const rnd = mulberry32(seed);
-    // Ledge on the left, goal zone on the right.
-    world.add(platformBody(60, world.groundY - 150, 170, 14));
-    view.platform = null;
-    view.goalZone = { x: world.width - 200, y: world.groundY - 130, w: 170, h: 130 };
-    const gold = spawnGoldCrate(world, 145, world.groundY - 185);
-    state.targetCrate = gold;
-    // A few crates to build a ramp with.
-    spawnCrate(world, 330, world.groundY - 23, 46);
-    spawnCrate(world, 382, world.groundY - 23, 46);
-    spawnPlank(world, 356, world.groundY - 60, -0.35 + rnd() * 0.1);
-    spawnBall(world, 520, world.groundY - 60, 22);
-    showBanner('TARGET — get the golden crate into the green zone!');
+    // a wall of crates guarding the gold crate
+    for (let row = 0; row < 3; row++) {
+      for (let i = 0; i < 3; i++) {
+        spawnCrate(world, 880 + i * 56, 654 - row * 56, 52);
+      }
+    }
+    state.targetCrate = spawnGoldCrate(world, 880, 654 - 3 * 56 - 30);
+    view.goalZone = { x: 190, y: 560, w: 150, h: 120 };
+    spawnCrane(world, 1120, 680);
+    say('🎯 BULLSEYE — land the gold crate inside the glowing zone!');
   }
 
-  function spawnForTool(tool, x, y) {
-    const s = state.size;
-    switch (tool) {
-      case 'ball': return spawnBall(world, x, y, Math.round(14 + 12 * s));
-      case 'crate': return spawnCrate(world, x, y, Math.round(34 + 16 * s));
-      case 'plank': return spawnPlank(world, x, y, 0);
-      case 'wheel': return spawnWheel(world, x, y, Math.round(18 + 12 * s));
-      case 'anchor': return spawnAnchor(world, x, y);
-      case 'bomb': return spawnBomb(world, x, y);
+  // --- Challenge 3: Bridge Gap --------------------------------------------
+  function buildBridgeChallenge(seed = 4242) {
+    clearField();
+    state.challenge = 'bridge';
+    const rnd = mulberry32(seed);
+    const left = spawnPlatform(world, 240, 520, 360);
+    const right = spawnPlatform(world, 1040, 520, 360);
+    view.ledges = { left, right };
+    state.targetCrate = spawnGoldCrate(world, 240, 483);
+    view.goalZone = { x: 960, y: 400, w: 160, h: 120 };
+    // a few loose planks to start with
+    spawnPlank(world, 240, 420, 0.1);
+    spawnPlank(world, 330, 400, -0.12);
+    say('🌉 BRIDGE GAP — span the gap and roll the gold crate across!');
+  }
+
+  function spawnTool(toolId, x, y) {
+    const gy = 680;
+    switch (toolId) {
+      case 'ball': return spawnBall(world, x, y);
+      case 'crate': return spawnCrate(world, x, y);
+      case 'plank': return spawnPlank(world, x, y, (Math.random() - 0.5) * 0.2);
+      case 'wheel': return spawnWheel(world, x, y);
+      case 'balloon': return spawnBalloon(world, x, y);
+      case 'anchor': return spawnAnchor(world, x, Math.min(y, gy - 12));
+      case 'bomb': {
+        const b = spawnBomb(world, x, y);
+        audio.pop();
+        return b;
+      }
+      case 'crane': return spawnCrane(world, x, gy);
       default: return null;
     }
   }
 
-  function placeWrecker(x) {
-    // Remove the old crane, then hang a fresh wrecking ball.
-    for (const c of world.constraints) if (c.body) c.body.dead = true;
-    world.constraints.length = 0;
-    const ax = Math.max(140, Math.min(world.width - 140, x));
-    spawnWreckingBall(world, ax, 56, 300);
-    fx.floater(ax, 110, 'WRECKER READY — drag the ball, let go!', '#ffd166');
-  }
-
-  function detonateBombs() {
-    let any = false;
-    for (const b of [...world.bodies]) {
-      if (b.kind === 'bomb' && !b.dead) {
-        b.dead = true;
-        explode(world, b.x, b.y, 210, 1250, (x, y, r) => {
-          fx.sparks(x, y, 34);
-          fx.addShake(0.55);
-          audio.boom();
-        });
-        any = true;
+  function eraseAt(x, y) {
+    for (let i = world.bodies.length - 1; i >= 0; i--) {
+      const b = world.bodies[i];
+      if (b.kind === 'ground' || b.kind === 'platform' || b.fixed) continue;
+      const hit = b.shape === 'circle'
+        ? Math.hypot(x - b.x, y - b.y) <= b.r + 2
+        : (() => {
+          const c = Math.cos(-b.angle), s = Math.sin(-b.angle);
+          const lx = (x - b.x) * c - (y - b.y) * s;
+          const ly = (x - b.x) * s + (y - b.y) * c;
+          return Math.abs(lx) <= b.w / 2 && Math.abs(ly) <= b.h / 2;
+        })();
+      if (hit) {
+        fx.burst(b.x, b.y, { count: 10, color: '#9aa3ad', speed: 160 });
+        removeBody(world, b);
+        wakeNear(world, b.x, b.y); // anything resting on it must notice
+        audio.pop();
+        return true;
       }
     }
-    return any;
+    return false;
   }
 
+  function detonateAll() {
+    const bombs = world.bodies.filter((b) => b.kind === 'bomb');
+    if (!bombs.length) return 0;
+    for (const b of bombs) explodeBomb(b);
+    return bombs.length;
+  }
+
+  function explodeBomb(b) {
+    const x = b.x, y = b.y;
+    removeBody(world, b);
+    applyExplosion(world, x, y, 240, 950);
+    fx.burst(x, y, { count: 26, color: '#ff9f1c', speed: 420, size: 7 });
+    fx.burst(x, y, { count: 12, color: '#ffea00', speed: 300, size: 4 });
+    fx.smoke(x, y, 10);
+    fx.ring(x, y, 200);
+    fx.addShake(13);
+    audio.boom();
+  }
+
+  // Called every frame: bomb fuses and challenge scoring.
   function update(dt, now) {
-    // Bomb fuses tick down, then blow.
     for (const b of [...world.bodies]) {
-      if (b.kind === 'bomb' && !b.dead && b.fuse !== undefined) {
+      if (b.kind === 'bomb' && b.fuse !== undefined) {
         b.fuse -= dt;
-        if (b.fuse <= 0) {
-          b.dead = true;
-          explode(world, b.x, b.y, 210, 1250, (x, y, r) => {
-            fx.sparks(x, y, 34);
-            fx.addShake(0.55);
-            audio.boom();
-          });
+        if (Math.random() < 0.3) {
+          fx.burst(b.x + 14, b.y - 20, { count: 1, color: '#ffd166', speed: 90, size: 3 });
         }
+        if (b.fuse <= 0) explodeBomb(b);
+      }
+      if (b.kind === 'balloon' && b.y < 40) {
+        // balloons pop at the ceiling
+        fx.burst(b.x, b.y, { count: 12, color: '#f2b705', speed: 200 });
+        removeBody(world, b);
+        audio.pop();
       }
     }
-    // Tower scoring: a block counts once it leaves the platform.
     if (state.challenge === 'tower' && view.platform) {
-      const p = view.platform;
+      const top = view.platform.y - 9;
+      let off = 0;
       for (const b of state.towerBlocks) {
-        if (b.dead || b.scored) continue;
-        const off = b.x < p.x - 12 || b.x > p.x + p.w + 12 || b.y > world.groundY + 40;
-        if (off) {
-          b.scored = true;
-          state.towerDown++;
-          addScore(10, b.x, Math.min(b.y, world.groundY - 30), '+10');
-          audio.pop(300);
-          if (state.towerDown >= state.towerTotal) {
-            showBanner(`TOWER DOWN! ${state.towerDown}/${state.towerTotal} blocks — nice wrecking!`, 3);
-            fx.confetti(world.width / 2, 220, 70);
-            audio.win();
-          }
+        if (state.towerScored.has(b.id)) { off++; continue; }
+        const onPlatform = b.y < top + 60 && Math.abs(b.x - view.platform.x) < 230;
+        if (!onPlatform) {
+          state.towerScored.add(b.id);
+          off++;
+          addScore(10, b.x, b.y, 'OFF!');
+          audio.click();
         }
       }
-    }
-    // Target scoring: the golden crate inside the goal zone wins.
-    if (state.challenge === 'target' && view.goalZone && state.targetCrate && !state.targetWon) {
-      const g = state.targetCrate;
-      const z = view.goalZone;
-      if (!g.dead && g.x > z.x && g.x < z.x + z.w && g.y > z.y && g.y < z.y + z.h) {
-        state.targetWon = true;
-        addScore(50, g.x, g.y - 40, '+50 TARGET!');
-        fx.confetti(g.x, g.y, 80);
-        fx.addShake(0.3);
-        showBanner('TARGET HIT! +50 — build a better ramp and do it again!', 3);
-        audio.win();
+      if (off === state.towerBlocks.length && state.towerBlocks.length > 0) {
+        addScore(100, 640, 300, 'TOWER DOWN!');
+        say('🏆 TOWER DOWN! +100 — build another or take the next challenge');
+        audio.chime();
+        state.challenge = null;
       }
     }
-    if (state.banner && now > state.bannerUntil) state.banner = '';
+    if ((state.challenge === 'target' || state.challenge === 'bridge')
+      && view.goalZone && state.targetCrate && !state.targetWon) {
+      const z = view.goalZone, c = state.targetCrate;
+      const inside = c.x > z.x && c.x < z.x + z.w && c.y > z.y && c.y < z.y + z.h;
+      const slow = Math.hypot(c.vx, c.vy) < 90;
+      if (inside && slow) {
+        state.targetWon = true;
+        const pts = state.challenge === 'bridge' ? 200 : 250;
+        addScore(pts, c.x, c.y - 40, state.challenge === 'bridge' ? 'BRIDGED!' : 'BULLSEYE!');
+        say(state.challenge === 'bridge'
+          ? '🏆 BRIDGED! The gold crate made it across. +200'
+          : '🏆 BULLSEYE! Gold crate in the zone. +250');
+        audio.chime();
+        fx.burst(c.x, c.y, { count: 30, color: '#ffd166', speed: 320 });
+        state.challenge = null;
+      }
+    }
   }
 
   return {
-    state,
-    showBanner,
-    addScore,
-    clearChallenge,
-    buildTowerChallenge,
-    buildTargetChallenge,
-    detonateBombs,
-    update,
-    setTool(id) {
-      state.tool = id;
-    },
-    adjustSize(delta) {
-      state.size = Math.max(0, Math.min(2, state.size + delta * 0.25));
-    },
-    onDown(x, y, mouse) {
-      const tool = state.tool;
-      if (tool === 'grab') {
-        const b = pickBodyAt(world, x, y);
-        if (b && !b.isStatic) mouse.body = b;
-        return;
-      }
-      if (tool === 'erase') {
-        const b = pickBodyAt(world, x, y);
-        if (b && !b.isStatic) {
-          b.dead = true;
-          fx.dust(b.x, b.y, 8);
-        }
-        return;
-      }
-      if (tool === 'wreck') {
-        placeWrecker(x);
-        return;
-      }
-      const spawned = spawnForTool(tool, x, y);
-      if (spawned) {
-        mouse.body = spawned;
-        fx.dust(x, y, 3);
-      }
-    },
-    onUp(x, y, mouse, fling) {
-      if (mouse.body && !mouse.body.dead && !mouse.body.isStatic && fling) {
-        mouse.body.vx += fling.vx * 0.3;
-        mouse.body.vy += fling.vy * 0.3;
-      }
-      mouse.body = null;
-    },
+    state, TOOLS,
+    say, addScore,
+    clearField, clearChallenge,
+    buildTowerChallenge, buildTargetChallenge, buildBridgeChallenge,
+    spawnTool, eraseAt, detonateAll, explodeBomb, update,
   };
 }

@@ -1,205 +1,241 @@
-// TUMBLEWORKS — a physics sandbox. Bootstrap, game loop, toolbar wiring,
-// challenges, and the self-running scenes the screenshots are taken from.
-
-import { createWorld, stepWorld, mulberry32 } from './physics.js';
+// main.js — WRECKYARD wiring: the loop, the toolbar, the top bar, the
+// challenges, the impact feedback and the self-running screenshot scenes.
+import { createWorld, stepWorld, addBody } from './engine.js';
 import { createEffects } from './particles.js';
 import { createAudio } from './audio.js';
 import { createInput } from './input.js';
-import { drawScene } from './render.js';
-import { TOOLS, createTools } from './tools.js';
+import { createTools, TOOLS, mulberry32 } from './tools.js';
+import { createRenderer } from './render.js';
 import {
-  spawnBall as mkBall, spawnCrate as mkCrate, spawnPlank as mkPlank,
-  spawnWheel as mkWheel, spawnAnchor as mkAnchor, spawnBomb as mkBomb,
-} from './shapes.js';
+  spawnBall, spawnCrate, spawnPlank, spawnWheel, spawnBalloon,
+  spawnBomb, spawnGoldCrate, spawnCrane, spawnGround, spawnPlatform, spawnTower,
+} from './spawn.js';
+
+window.addEventListener('error', (e) => {
+  document.title = 'ERR:' + (e.message || 'unknown');
+});
 
 const WORLD_W = 1280;
 const WORLD_H = 720;
+const GROUND_Y = 680;
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-
-// Fit the 1280x720 game canvas into whatever space the stage has,
-// preserving aspect ratio (real windows are rarely exactly 1280x720).
-function fitCanvas() {
-  const stage = document.getElementById('stage');
-  const r = stage.getBoundingClientRect();
-  const scale = Math.min(r.width / 1280, r.height / 720);
-  const w = Math.floor(1280 * scale);
-  const h = Math.floor(720 * scale);
-  canvas.style.width = w + 'px';
-  canvas.style.height = h + 'px';
-  canvas.style.left = Math.floor((r.width - w) / 2) + 'px';
-  canvas.style.top = Math.floor((r.height - h) / 2) + 'px';
-}
-window.addEventListener('resize', fitCanvas);
-fitCanvas();
-canvas.width = WORLD_W;
-canvas.height = WORLD_H;
-
-const world = createWorld(WORLD_W, WORLD_H);
-const fx = createEffects();
-const audio = createAudio();
-const view = { platform: null, goalZone: null };
 const scoreEl = document.getElementById('score');
 const bestEl = document.getElementById('best');
 const bannerEl = document.getElementById('banner');
 const hintEl = document.getElementById('hint');
 
+const world = createWorld(WORLD_W, WORLD_H);
+const fx = createEffects();
+const audio = createAudio();
+const view = { platform: null, goalZone: null, ledges: null };
 const tools = createTools(world, fx, audio, view, (score, best) => {
-  scoreEl.textContent = `SCORE ${score}`;
-  bestEl.textContent = `BEST ${best}`;
+  scoreEl.textContent = 'SCORE ' + score;
+  bestEl.textContent = 'BEST ' + best;
 });
+const render = createRenderer(canvas);
 
-// --- toolbar -----------------------------------------------------------
+spawnGround(world, GROUND_Y);
+
+// ---- toolbar -------------------------------------------------------------
+let selectedTool = 'grab';
 const toolbarEl = document.getElementById('toolbar');
 for (const t of TOOLS) {
   const btn = document.createElement('button');
-  btn.className = 'tool' + (t.id === 'grab' ? ' active' : '');
+  btn.className = 'tool';
   btn.dataset.tool = t.id;
-  btn.title = `${t.name}  [${t.key}]`;
-  btn.innerHTML = `<span class="ico">${t.icon}</span><span class="lbl">${t.name}</span><span class="key">${t.key}</span>`;
-  btn.addEventListener('click', () => {
-    audio.unlock();
-    selectTool(t.id);
-  });
+  btn.title = `${t.name} — ${t.tip}`;
+  btn.innerHTML = `<span class="tool-icon">${t.icon}</span><span class="tool-name">${t.name}</span><span class="tool-key">${t.key}</span>`;
+  btn.addEventListener('click', () => { selectTool(t.id); audio.unlock(); audio.click(); });
   toolbarEl.appendChild(btn);
 }
-
 function selectTool(id) {
-  tools.setTool(id);
+  selectedTool = id;
   for (const b of toolbarEl.querySelectorAll('.tool')) {
     b.classList.toggle('active', b.dataset.tool === id);
   }
-  hintEl.textContent = HINTS[id] || '';
+  const t = TOOLS.find((x) => x.id === id);
+  hintEl.textContent = t ? `${t.name} — ${t.tip}` : '';
 }
+selectTool('grab');
 
-const HINTS = {
-  grab: 'Drag any part to move it — fling it to throw!',
-  ball: 'Click to drop a bouncy ball. Scroll to change its size.',
-  crate: 'Click to drop a wooden crate. Stack them high!',
-  plank: 'Click to drop a plank. Bridge gaps, build roofs.',
-  wheel: 'Click to drop a wheel. It loves to roll downhill.',
-  anchor: 'Click to place a solid anchor block. It never moves.',
-  bomb: 'Click to plant a bomb — it blows in 1.5 seconds!',
-  wreck: 'Click to hang a wrecking ball from a crane.',
-  erase: 'Click a part to remove it.',
-};
-
-// --- top bar -----------------------------------------------------------
-const gravityLevels = [
-  { label: '🌍 1.0×', mult: 1 },
-  { label: '🌙 0.5×', mult: 0.5 },
-  { label: '🪐 1.6×', mult: 1.6 },
-];
-let gravityIdx = 0;
+// ---- top bar ---------------------------------------------------------------
+const gravityLevels = [0.5, 1, 2];
+let gravityIdx = 1;
 let paused = false;
 
 function wireButton(id, fn) {
-  document.getElementById(id).addEventListener('click', () => {
-    audio.unlock();
-    fn();
-  });
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('click', () => { audio.unlock(); fn(); });
 }
-
 wireButton('btn-tower', () => tools.buildTowerChallenge(20261129));
 wireButton('btn-target', () => tools.buildTargetChallenge(77));
+wireButton('btn-bridge', () => tools.buildBridgeChallenge(4242));
 wireButton('btn-bomb', () => {
-  if (!tools.detonateBombs()) {
-    tools.showBanner('No bombs planted — pick the Bomb tool and click somewhere!');
-  }
+  const n = tools.detonateAll();
+  if (n === 0) tools.say('No bombs on the field — place one with the Bomb tool');
 });
 wireButton('btn-gravity', () => {
   gravityIdx = (gravityIdx + 1) % gravityLevels.length;
-  const g = gravityLevels[gravityIdx];
-  world.gravity = 1500 * g.mult;
-  document.getElementById('btn-gravity').textContent = g.label;
+  world.gravity = 1500 * gravityLevels[gravityIdx];
+  document.getElementById('btn-gravity').textContent = `🌍 ${gravityLevels[gravityIdx].toFixed(1)}×`;
 });
 wireButton('btn-pause', () => {
   paused = !paused;
-  document.getElementById('btn-pause').textContent = paused ? '▶️ Play' : '⏸️ Pause';
-});
-wireButton('btn-clear', () => {
-  world.clearDynamic();
-  tools.clearChallenge();
-  tools.state.score = 0;
-  scoreEl.textContent = 'SCORE 0';
-  fx.particles.length = 0;
+  document.getElementById('btn-pause').textContent = paused ? '▶️ Resume' : '⏸️ Pause';
 });
 wireButton('btn-sound', () => {
   const muted = audio.toggleMute();
   document.getElementById('btn-sound').textContent = muted ? '🔇 Muted' : '🔊 Sound';
 });
+wireButton('btn-clear', () => {
+  tools.clearField();
+  input.release();
+  starterScene();
+  tools.say('Yard cleared — fresh parts, fresh chaos');
+});
 
-// --- input -------------------------------------------------------------
-const mouse = createInput(canvas, {
-  onDown(x, y) {
-    audio.unlock();
-    tools.onDown(x, y, mouse);
+// ---- pointer + keys --------------------------------------------------------
+const input = createInput(canvas, {
+  world,
+  getTool: () => selectedTool,
+  onPointerDown: () => audio.unlock(),
+  onSpawnTool: (tool, x, y) => {
+    const b = tools.spawnTool(tool, x, y);
+    if (b) {
+      fx.burst(x, y, { count: 6, color: '#9fb7d8', speed: 120, size: 3 });
+      audio.click();
+    }
+    if (tool === 'crane') tools.say('🏗️ Crane up! The wrecking ball swings on its own');
   },
-  onMove() {},
-  onUp(x, y, m, fling) {
-    tools.onUp(x, y, m, fling);
-  },
-  onWheel(delta) {
-    tools.adjustSize(delta);
-  },
-  onKey(key) {
+  onErase: (x, y) => tools.eraseAt(x, y),
+  onKey: (key) => {
     const tool = TOOLS.find((t) => t.key === key);
     if (tool) { selectTool(tool.id); return; }
-    if (key === ' ') { tools.detonateBombs(); }
-    if (key === 'c') { document.getElementById('btn-clear').click(); }
-    if (key === 'p') { document.getElementById('btn-pause').click(); }
-    if (key === 't') { tools.buildTowerChallenge(20261129); }
-    if (key === 'g') { document.getElementById('btn-gravity').click(); }
+    if (key === 'g') document.getElementById('btn-gravity').click();
+    if (key === 'p') document.getElementById('btn-pause').click();
+    if (key === 'c') document.getElementById('btn-clear').click();
+    if (key === ' ') tools.detonateAll();
+    if (key === 'm') document.getElementById('btn-sound').click();
   },
 });
 
-// --- game loop ---------------------------------------------------------
-let lastTime = performance.now();
-let acc = 0;
+// ---- impact feedback -------------------------------------------------------
+function onHit(a, b, closing, x, y) {
+  if (closing < 220) return;
+  const metal = a.material === 'metal' || b.material === 'metal'
+    || a.material === 'steel' || b.material === 'steel';
+  audio.thud(closing, metal);
+  if (closing > 420) {
+    fx.burst(x, y, { count: 5, color: metal ? '#c8ccd2' : '#ffb347', speed: 200, size: 3 });
+    if (closing > 650) fx.addShake(3);
+  }
+}
+
+// ---- scenes ------------------------------------------------------------------
+function starterScene() {
+  const rnd = mulberry32(20261129);
+  for (let i = 0; i < 4; i++) spawnCrate(world, 500 + i * 60, 654 - (i % 2) * 56, 52);
+  spawnPlank(world, 560, 560, 0.05);
+  spawnBall(world, 380, 620, 26);
+  spawnBall(world, 900, 600, 20);
+  spawnWheel(world, 760, 640, 30);
+  spawnBalloon(world, 1050, 420);
+  spawnCrane(world, 180, GROUND_Y);
+  spawnPlatform(world, 1050, 560, 260);
+  spawnTower(world, 1050, 551, rnd);
+}
+
+function shotScene(name) {
+  if (name === 'tower') {
+    tools.buildTowerChallenge(20261129);
+    const ball = spawnBall(world, 150, 300, 30);
+    ball.vx = 620; ball.vy = 60;
+    return 150; // fast-forward steps: ball mid-flight, tower starting to fall
+  }
+  if (name === 'crane') {
+    tools.clearField();
+    for (let row = 0; row < 4; row++) {
+      for (let i = 0; i < 3; i++) spawnCrate(world, 830 + i * 56, 654 - row * 56, 52);
+    }
+    spawnPlank(world, 886, 654 - 4 * 56 - 8, 0);
+    const crane = spawnCrane(world, 300, GROUND_Y);
+    crane.ball.vx = 420;
+    tools.say('🏗️ WRECKING BALL — smash the wall!');
+    return 165;
+  }
+  if (name === 'bridge') {
+    tools.buildBridgeChallenge(4242);
+    // the challenge ships two loose starter planks above the left ledge —
+    // in a display shot they fall and smash the finished bridge, so take
+    // them out before building it
+    for (let i = world.bodies.length - 1; i >= 0; i--) {
+      if (world.bodies[i].kind === 'plank') world.bodies.splice(i, 1);
+    }
+    // a finished bridge, mid-crossing: two crate piers in the gap, each
+    // capped with a flat plank, carry three planks from ledge to ledge,
+    // gold crate rolling across. Every piece rests on two supports at the
+    // same height — a plank held up at one end only is a cantilever and
+    // tips the moment anything touches it.
+    // Built asleep, like the tower: frozen until the player disturbs it.
+    const frozen = [];
+    for (const px of [560, 720]) {
+      for (const y of [654, 600, 546]) frozen.push(spawnCrate(world, px, y, 52));
+      frozen.push(spawnPlank(world, px, 512, 0)); // flat cap, top at 504
+    }
+    frozen.push(spawnPlank(world, 490, 503, 0.01));
+    frozen.push(spawnPlank(world, 640, 503, -0.01));
+    frozen.push(spawnPlank(world, 790, 503, 0.01));
+    frozen.push(spawnGoldCrate(world, 640, 471));
+    // freeze the challenge's own gold crate too — this is a display shot
+    for (const b of world.bodies) if (b.kind === 'gold') frozen.push(b);
+    for (const b of frozen) { b.awake = false; b.sleep = 100; }
+    spawnBall(world, 1100, 430, 22);
+    return 90;
+  }
+  // free play
+  tools.clearField();
+  starterScene();
+  spawnBomb(world, 700, 500);
+  const ball = spawnBall(world, 250, 260, 28);
+  ball.vx = 500; ball.vy = 120;
+  return 150;
+}
+
+function fastForward(steps) {
+  for (let i = 0; i < steps; i++) {
+    input.springStep(1 / 60);
+    stepWorld(world, 1 / 60, onHit);
+    tools.update(1 / 60, performance.now());
+    fx.update(1 / 60);
+  }
+}
+
+// ---- main loop ----------------------------------------------------------------
 const STEP = 1 / 60;
-let lastThud = 0;
+let last = performance.now();
+let acc = 0;
 
 function frame(now) {
   requestAnimationFrame(frame);
-  let dt = Math.min(0.05, (now - lastTime) / 1000);
-  lastTime = now;
-  if (paused) {
-    drawScene(ctx, world, fx, view, now / 1000);
-    drawBanner(now);
-    return;
-  }
-  acc += dt;
-  while (acc >= STEP) {
-    stepWorld(world, STEP, mouse);
-    tools.update(STEP, now);
-    acc -= STEP;
-  }
-  // Impact feedback: dust, sound, shake.
-  for (const hit of world.impacts) {
-    if (hit.speed > 500) fx.addShake(Math.min(0.4, (hit.speed - 500) / 1800));
-    if (hit.speed > 300) fx.dust(hit.x, hit.y, 3);
-    if (hit.speed > 320 && now - lastThud > 90) {
-      lastThud = now;
-      if (hit.speed > 700) audio.thud(hit.speed);
-      else audio.pop(hit.speed);
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (!paused) {
+    acc += dt;
+    let n = 0;
+    while (acc >= STEP && n < 3) {
+      input.springStep(STEP);
+      stepWorld(world, STEP, onHit);
+      tools.update(STEP, now);
+      fx.update(STEP);
+      acc -= STEP;
+      n++;
     }
+    if (n === 3) acc = 0;
   }
-  // Ball trails for fast balls.
-  for (const b of world.bodies) {
-    if (b.kind === 'ball') {
-      const speed = Math.hypot(b.vx, b.vy);
-      if (speed > 480) {
-        b.trail.push([b.x, b.y]);
-        if (b.trail.length > 12) b.trail.shift();
-      } else if (b.trail.length > 0) {
-        b.trail.shift();
-      }
-    }
-  }
-  fx.update(dt);
-  drawScene(ctx, world, fx, view, now / 1000);
   drawBanner(now);
+  render.draw(world, view, fx, now);
 }
 
 function drawBanner(now) {
@@ -212,96 +248,29 @@ function drawBanner(now) {
   }
 }
 
-// --- starter scene: a lived-in sandbox on first open -------------------
-function starterScene() {
-  const rnd = mulberry32(42);
-  mkCrate(world, 620, world.groundY - 23, 46);
-  mkCrate(world, 668, world.groundY - 23, 46);
-  mkCrate(world, 644, world.groundY - 69, 46);
-  mkPlank(world, 644, world.groundY - 100, (rnd() - 0.5) * 0.1);
-  mkBall(world, 420, world.groundY - 120, 24);
-  mkWheel(world, 880, world.groundY - 26, 26);
-  mkWheel(world, 940, world.groundY - 26, 26);
-  mkPlank(world, 910, world.groundY - 62, 0);
-  mkAnchor(world, 1080, world.groundY - 17, 120, 34);
-  mkCrate(world, 180, world.groundY - 23, 46);
-  tools.showBanner('Pick a tool and build something — or try a challenge!', 4);
+// ---- canvas fit ---------------------------------------------------------------
+function fitCanvas() {
+  const stage = document.getElementById('stage');
+  const r = stage.getBoundingClientRect();
+  const scale = Math.min(r.width / 1280, r.height / 720);
+  const w = Math.floor(1280 * scale);
+  const h = Math.floor(720 * scale);
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
 }
+window.addEventListener('resize', fitCanvas);
 
-// --- screenshot scenes (driven by ?scene=, deterministic builds) -------
-function runScene(name) {
-  if (name === 'tower') {
-    tools.buildTowerChallenge(20261129);
-    // Pull the wrecking ball back, then let it fly at the tower.
-    setTimeout(() => {
-      const rope = world.constraints[0];
-      if (!rope || !rope.body) return;
-      const b = rope.body;
-      b.x = rope.ax - 250;
-      b.y = rope.ay + 130;
-      b.vx = 420;
-      b.vy = 0;
-    }, 350);
-  } else if (name === 'blast') {
-    world.clearDynamic();
-    tools.clearChallenge();
-    const cx = 640;
-    const gy = world.groundY;
-    for (let row = 0; row < 3; row++) {
-      const n = 4 - row;
-      for (let i = 0; i < n; i++) {
-        mkCrate(world, cx + (i - (n - 1) / 2) * 50, gy - 23 - row * 48, 46);
-      }
-    }
-    mkBall(world, cx - 190, gy - 100, 22);
-    mkWheel(world, cx + 210, gy - 26, 26);
-    setTimeout(() => {
-      const bomb = mkBomb(world, cx, gy - 90);
-      bomb.fuse = 1.0;
-    }, 400);
-  } else if (name === 'bridge') {
-    world.clearDynamic();
-    tools.clearChallenge();
-    mkAnchor(world, 300, world.groundY - 60, 90, 120);
-    mkAnchor(world, 980, world.groundY - 60, 90, 120);
-    mkPlank(world, 480, world.groundY - 132, 0.02);
-    mkPlank(world, 640, world.groundY - 132, -0.02);
-    mkPlank(world, 800, world.groundY - 132, 0.01);
-    const w1 = mkWheel(world, 560, world.groundY - 170, 24);
-    const w2 = mkWheel(world, 640, world.groundY - 170, 24);
-    const deck = mkPlank(world, 600, world.groundY - 200, 0);
-    deck.w = 130;
-    const ball = mkBall(world, 200, world.groundY - 160, 22);
-    ball.vx = 320;
-    ball.vy = -60;
-    void w1; void w2; void deck;
-  } else if (name === 'play') {
-    world.clearDynamic();
-    tools.clearChallenge();
-    const rnd = mulberry32(99);
-    for (let i = 0; i < 14; i++) {
-      const x = 120 + rnd() * 1040;
-      const y = 120 + rnd() * 320;
-      const pick = rnd();
-      if (pick < 0.35) mkBall(world, x, y, 16 + rnd() * 14);
-      else if (pick < 0.65) mkCrate(world, x, y, 38 + rnd() * 16);
-      else if (pick < 0.85) mkPlank(world, x, y, (rnd() - 0.5) * 0.8);
-      else mkWheel(world, x, y, 20 + rnd() * 10);
-    }
-    const ball = mkBall(world, 640, 140, 24);
-    ball.vx = 260;
-    ball.vy = 60;
-    mkAnchor(world, 1080, world.groundY - 17, 120, 34);
-  }
-}
-
-// --- boot --------------------------------------------------------------
+// ---- boot ----------------------------------------------------------------------
 const params = new URLSearchParams(location.search);
-const scene = params.get('scene');
-if (scene) runScene(scene);
-else starterScene();
-selectTool('grab');
+const shot = params.get('shot');
+if (shot) {
+  const steps = shotScene(shot);
+  fastForward(steps);
+} else {
+  starterScene();
+  tools.say('👋 Welcome to WRECKYARD — grab a part, build something, break it');
+}
+scoreEl.textContent = 'SCORE 0';
+bestEl.textContent = 'BEST ' + tools.state.best;
+fitCanvas();
 requestAnimationFrame(frame);
-
-// Test hooks for the headless play-test.
-window.__tumbleworks = { world, tools, fx, view };

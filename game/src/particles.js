@@ -1,65 +1,112 @@
-// TUMBLEWORKS effects: impact dust, explosion sparks, floating score text
-// and the screen shake that sells every hit.
-
+// particles.js — debris chips, sparks, smoke and shockwave rings.
+// Pure visual feedback: nothing here touches the physics.
 export function createEffects() {
-  return {
-    particles: [],
-    floaters: [],
-    trauma: 0,
-    addShake(amount) {
-      this.trauma = Math.min(1, this.trauma + amount);
-    },
-    shakeOffset() {
-      const t = this.trauma * this.trauma;
-      return {
-        x: (Math.random() * 2 - 1) * 14 * t,
-        y: (Math.random() * 2 - 1) * 11 * t,
-      };
-    },
-    burst(x, y, count, colors, speed, life, size, gravity = 900) {
-      for (let i = 0; i < count; i++) {
-        const a = Math.random() * Math.PI * 2;
-        const v = speed * (0.3 + Math.random() * 0.7);
-        this.particles.push({
-          x, y,
-          vx: Math.cos(a) * v,
-          vy: Math.sin(a) * v - speed * 0.25,
-          life: life * (0.5 + Math.random() * 0.5),
-          maxLife: life,
-          size: size * (0.6 + Math.random() * 0.8),
-          color: colors[(Math.random() * colors.length) | 0],
-          gravity,
-        });
+  const parts = [];
+  const rings = [];
+  const floats = []; // floating score text
+  let shake = 0;
+
+  function burst(x, y, opts = {}) {
+    const n = opts.count ?? 14;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (opts.speed ?? 260) * (0.3 + Math.random() * 0.9);
+      parts.push({
+        x, y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - (opts.up ?? 60),
+        life: 0.5 + Math.random() * 0.6, age: 0,
+        size: 2 + Math.random() * (opts.size ?? 5),
+        color: opts.color ?? '#ffb347',
+        gravity: opts.gravity ?? 900,
+        shape: opts.shape ?? 'chip',
+      });
+    }
+  }
+
+  function smoke(x, y, n = 8) {
+    for (let i = 0; i < n; i++) {
+      parts.push({
+        x: x + (Math.random() - 0.5) * 30, y: y + (Math.random() - 0.5) * 20,
+        vx: (Math.random() - 0.5) * 60, vy: -40 - Math.random() * 60,
+        life: 0.9 + Math.random() * 0.7, age: 0,
+        size: 10 + Math.random() * 16, color: '#9aa3ad',
+        gravity: -60, shape: 'smoke',
+      });
+    }
+  }
+
+  function ring(x, y, maxR = 160) {
+    rings.push({ x, y, r: 8, maxR, age: 0, life: 0.45 });
+  }
+
+  function floatText(x, y, text, color = '#ffd166') {
+    floats.push({ x, y, text, color, age: 0, life: 1.1 });
+  }
+
+  function addShake(amount) {
+    shake = Math.min(18, shake + amount);
+  }
+
+  function update(dt) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.age += dt;
+      if (p.age >= p.life) { parts.splice(i, 1); continue; }
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i];
+      r.age += dt;
+      r.r = 8 + (r.maxR - 8) * (r.age / r.life);
+      if (r.age >= r.life) rings.splice(i, 1);
+    }
+    for (let i = floats.length - 1; i >= 0; i--) {
+      const f = floats[i];
+      f.age += dt;
+      f.y -= 34 * dt;
+      if (f.age >= f.life) floats.splice(i, 1);
+    }
+    shake = Math.max(0, shake - 26 * dt);
+  }
+
+  function draw(ctx) {
+    for (const p of parts) {
+      const t = 1 - p.age / p.life;
+      if (p.shape === 'smoke') {
+        ctx.globalAlpha = t * 0.35;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (1 + p.age), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.globalAlpha = t;
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size * 0.7);
       }
-      if (this.particles.length > 420) this.particles.splice(0, this.particles.length - 420);
-    },
-    dust(x, y, count = 6) {
-      this.burst(x, y, count, ['#d8c9a3', '#cbb98d', '#e8dcc0'], 120, 0.6, 5, 260);
-    },
-    sparks(x, y, count = 26) {
-      this.burst(x, y, count, ['#ffd166', '#ff9f1c', '#fff3b0', '#ff6b35'], 520, 0.7, 4, 700);
-    },
-    confetti(x, y, count = 60) {
-      this.burst(x, y, count, ['#ef476f', '#ffd166', '#06d6a0', '#118ab2', '#f78c6b'], 420, 1.4, 6, 500);
-    },
-    floater(x, y, text, color = '#ffffff') {
-      this.floaters.push({ x, y, text, color, life: 1.1, maxLife: 1.1 });
-    },
-    update(dt) {
-      this.trauma = Math.max(0, this.trauma - dt * 1.6);
-      for (const p of this.particles) {
-        p.vy += p.gravity * dt;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.vx *= 0.985;
-        p.life -= dt;
-      }
-      this.particles = this.particles.filter((p) => p.life > 0);
-      for (const f of this.floaters) {
-        f.y -= 46 * dt;
-        f.life -= dt;
-      }
-      this.floaters = this.floaters.filter((f) => f.life > 0);
-    },
-  };
+    }
+    ctx.globalAlpha = 1;
+    for (const r of rings) {
+      const t = 1 - r.age / r.life;
+      ctx.globalAlpha = t * 0.8;
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 4 * t + 1;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    for (const f of floats) {
+      const t = 1 - f.age / f.life;
+      ctx.globalAlpha = Math.min(1, t * 2);
+      ctx.fillStyle = f.color;
+      ctx.font = 'bold 22px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(f.text, f.x, f.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  return { burst, smoke, ring, floatText, addShake, update, draw, get shake() { return shake; } };
 }

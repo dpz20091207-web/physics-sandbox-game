@@ -1,67 +1,98 @@
-// TUMBLEWORKS input: mouse drag and fling with a spring joint, wheel to
-// resize the spawn, keyboard shortcuts for every tool.
+// input.js — mouse and touch dragging with a spring joint, fling throws,
+// right-click to delete, and the keyboard shortcuts for every tool.
+import { bodyAt } from './engine.js';
 
 export function createInput(canvas, hooks) {
-  const mouse = { x: 0, y: 0, held: false, body: null, downX: 0, downY: 0 };
-  let lastMove = { x: 0, y: 0, t: 0 };
-  let velX = 0;
-  let velY = 0;
+  // hooks: { onDown(x,y), onDragBody(body,x,y), onUp(), onErase(x,y),
+  //          onSpawnTool(toolId,x,y), onKey(key), getTool(), world, isGrabTool() }
+  let grabbed = null;      // body held by the spring
+  let grabOffset = { x: 0, y: 0 };
+  let mouse = { x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0 };
+  let down = false;
 
-  function toLocal(e) {
-    const rect = canvas.getBoundingClientRect();
+  function toWorld(e) {
+    const r = canvas.getBoundingClientRect();
     return {
-      x: (e.clientX - rect.left) * (canvas.width / rect.width),
-      y: (e.clientY - rect.top) * (canvas.height / rect.height),
+      x: (e.clientX - r.left) * (canvas.width / r.width),
+      y: (e.clientY - r.top) * (canvas.height / r.height),
     };
   }
 
+  // Called every physics step while a body is held: a stiff spring to the
+  // pointer, damped, so the part follows the hand with weight.
+  function springStep(dt) {
+    if (!grabbed) return;
+    const b = grabbed;
+    if (b.fixed) { grabbed = null; return; }
+    const tx = mouse.x - grabOffset.x;
+    const ty = mouse.y - grabOffset.y;
+    const k = 0.09, damp = 0.86;
+    b.vx = (b.vx + (tx - b.x) * k) * damp;
+    b.vy = (b.vy + (ty - b.y) * k) * damp;
+    b.av *= 0.9;
+    b.awake = true;
+    b.sleep = 0;
+  }
+
+  function fling() {
+    if (!grabbed) return;
+    grabbed.vx += mouse.vx * 0.9;
+    grabbed.vy += mouse.vy * 0.9;
+    grabbed = null;
+  }
+
   canvas.addEventListener('pointerdown', (e) => {
-    const p = toLocal(e);
-    mouse.x = p.x;
-    mouse.y = p.y;
-    mouse.downX = p.x;
-    mouse.downY = p.y;
-    mouse.held = true;
-    lastMove = { x: p.x, y: p.y, t: performance.now() };
+    e.preventDefault();
+    hooks.onPointerDown?.();
+    const p = toWorld(e);
+    mouse.x = p.x; mouse.y = p.y; mouse.px = p.x; mouse.py = p.y;
+    down = true;
     canvas.setPointerCapture(e.pointerId);
-    hooks.onDown(p.x, p.y, mouse);
+    if (e.button === 2) { hooks.onErase?.(p.x, p.y); return; }
+    const tool = hooks.getTool();
+    if (tool === 'grab') {
+      const b = bodyAt(hooks.world, p.x, p.y);
+      if (b && !b.fixed) {
+        grabbed = b;
+        grabOffset = { x: p.x - b.x, y: p.y - b.y };
+      }
+    } else if (tool === 'erase') {
+      hooks.onErase?.(p.x, p.y);
+    } else {
+      hooks.onSpawnTool?.(tool, p.x, p.y);
+    }
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    const p = toLocal(e);
-    const now = performance.now();
-    const dt = Math.max(1, now - lastMove.t) / 1000;
-    velX = (p.x - lastMove.x) / dt;
-    velY = (p.y - lastMove.y) / dt;
-    lastMove = { x: p.x, y: p.y, t: now };
-    mouse.x = p.x;
-    mouse.y = p.y;
-    hooks.onMove(p.x, p.y, mouse);
+    const p = toWorld(e);
+    mouse.vx = p.x - mouse.px;
+    mouse.vy = p.y - mouse.py;
+    mouse.px = p.x; mouse.py = p.y;
+    mouse.x = p.x; mouse.y = p.y;
   });
 
-  function release(e) {
-    if (!mouse.held) return;
-    mouse.held = false;
-    const p = e ? toLocal(e) : { x: mouse.x, y: mouse.y };
-    hooks.onUp(p.x, p.y, mouse, { vx: velX, vy: velY });
-    mouse.body = null;
-    velX = 0;
-    velY = 0;
-  }
-  canvas.addEventListener('pointerup', release);
-  canvas.addEventListener('pointercancel', () => release(null));
+  canvas.addEventListener('pointerup', () => {
+    if (!down) return;
+    down = false;
+    fling();
+  });
 
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    hooks.onWheel(e.deltaY < 0 ? 1 : -1);
-  }, { passive: false });
+  canvas.addEventListener('pointercancel', () => {
+    down = false;
+    grabbed = null;
+  });
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
-    hooks.onKey(e.key.toLowerCase());
+    if (e.key === ' ') e.preventDefault(); // space must not scroll the page
+    hooks.onKey?.(e.key.toLowerCase());
   });
 
-  return mouse;
+  return {
+    springStep,
+    get held() { return grabbed; },
+    release() { grabbed = null; },
+  };
 }
